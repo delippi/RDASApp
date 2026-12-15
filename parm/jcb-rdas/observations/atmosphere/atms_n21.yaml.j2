@@ -344,7 +344,8 @@
     where:
     - variable:
         name: MetaData/sensorScanPosition
-      is_in: 7-90
+      # Match the GSI ATMS default with adaptive angle bias and USE_EDGES off.
+      is_in: 10-87
     actions:
       - name: set
         flag: ScanEdgeRemoval
