@@ -362,6 +362,13 @@ if [[ $BUILD_WORKAROUND == 'YES' ]]; then
   # (oops 504a70c8 + 3b65bfd8 only; remove once oops 230d34ae / PR3406 is in the submodule)
   cp ../sorc/_workaround_/oops/GetValues.h ../sorc/oops/src/oops/base/.
 
+  # Remap partial ATMS scanlines and translate missing temperatures to the IODA fill value.
+  bufr_vars="core/src/bufr/BufrReader/Exports/Variables"
+  cp "$dir_root/sorc/_workaround_/bufr-query/$bufr_vars/RemappedBrightnessTemperatureVariable.cpp" \
+     "$dir_root/sorc/bufr-query/$bufr_vars/"
+  cp "$dir_root/sorc/_workaround_/bufr-query/$bufr_vars/Transforms/atms/atms_spatial_average_mod.f90" \
+     "$dir_root/sorc/bufr-query/$bufr_vars/Transforms/atms/"
+
 fi
 
 # Build RDAS-specific tools (e.g. rdas_ua2u.x)
