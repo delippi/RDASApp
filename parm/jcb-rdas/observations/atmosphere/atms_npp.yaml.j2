@@ -63,6 +63,30 @@
       output file: data/satbias_out/atms_npp.satbias_cov.nc
 
   obs pre filters:
+  # Convert observation time to seconds relative to analysis time
+  - filter: Variable Assignment
+    identifier:
+      name: "VariableAssignment_datetime_to_time_offset"
+      logging: {{ obs_filter_logging | default(true) }}
+    assignments:
+    - name: MetaData/timeOffset
+      type: float
+      source variable: MetaData/dateTime
+      epoch: "{{ atmosphere_background_time_iso }}"
+
+  # Remove observations outside the GSI assimilation time window
+  - filter: Domain Check
+    identifier:
+      name: "DomainCheck_time_window_check"
+      logging: {{ obs_filter_logging | default(true) }}
+    where:
+    - variable:
+        name: MetaData/timeOffset
+      minvalue: -3600
+      maxvalue: 3600
+    action:
+      name: reduce obs space
+
   # Step 0-A: Create Diagnostic Flags
   - filter: Create Diagnostic Flags
     identifier:
