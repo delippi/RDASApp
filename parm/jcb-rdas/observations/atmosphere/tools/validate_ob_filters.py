@@ -48,6 +48,7 @@ SAFE_WHERE_OBSPACES = {
     "abi_g18",
     "amsua_metop-b",
     "amsua_metop-c",
+    "amsua_n18",
     "amsua_n19",
     "atms_n20",
     "atms_n21",
