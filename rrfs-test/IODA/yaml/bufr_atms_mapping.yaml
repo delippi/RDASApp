@@ -56,7 +56,9 @@ bufr:
       remappedBrightnessTemperature:
         fieldOfViewNumber: "*/FOVN"
         sensorChannelNumber: "*/ATMSCH/CHNM"
-        brightnessTemperature: "*/ATMSCH/TMBR"
+        # Match GSI with TA2TB=F. Remap antenna temperatures while retaining
+        # the brightnessTemperature variable expected by the IODA observers.
+        brightnessTemperature: "*/ATMSCH/TMANT"
         obsTime:
           year: "*/YEAR"
           month: "*/MNTH"
@@ -97,7 +99,7 @@ encoder:
 
     - name: "source"
       type: string
-      value: "NCEP BUFR Dump for ATMS brightness temperature data (atms normal feed)"
+      value: "NCEP BUFR Dump for ATMS antenna temperature data (atms normal feed)"
 
     - name: "providerFullName"
       type: string
@@ -183,6 +185,6 @@ encoder:
     # Remapped Brightness Temperature
     - name: "ObsValue/brightnessTemperature"
       source: variables/remappedBT
-      longName: "3-by-3 Averaged Brightness Temperature"
+      longName: "Remapped ATMS Antenna Temperature"
       units: "K"
       chunks: [10000, 22]
