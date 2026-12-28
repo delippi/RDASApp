@@ -40,12 +40,16 @@ class ObsErrorBoundConventionalParameters : public oops::Parameters {
   oops::RequiredParameter<float> obserrBoundFactor{"obserr_bound_factor", this};
   /// Optional flag to scale observation error bounds by saturation specific humidity (qsat)
   oops::Parameter<bool> scaleByQsat{"scale_by_qsat", false, this};
+  /// When scaling, use model qsat instead of the default PressureCheck calculation.
+  oops::Parameter<bool> requestQSat{"request_saturation_specific_humidity_geovals", false, this};
 };
 
 ///
 /// \brief Determine the observation error bound for conventional observations by clamping
 /// ObsErrorData/<obsvar> between obserr_bound_min and obserr_bound_max (optionally scaled by
-/// interpolated GeoVaLs saturation specific humidity) and multiplying by obserr_bound_factor.
+/// saturation specific humidity) and multiplying by obserr_bound_factor. As in
+/// ObsErrorFactorPressureCheck, use the lowest model level for types 180-184 and
+/// interpolate in log pressure for other types.
 ///
 class ObsErrorBoundConventional : public ObsFunctionBase<float> {
  public:
