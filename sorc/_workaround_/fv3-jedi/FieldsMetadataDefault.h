@@ -835,6 +835,17 @@ namespace fv3jedi {
     md.space = "magnitude";
     addFieldMetadata(fieldsmetadata, nlev, md);
 
+    // Continuous fields so the horizontal interpolator uses identical weights.
+    for (const auto name : {"rrfs_land_weight", "rrfs_land_t2m", "rrfs_water_t2m"}) {
+      md.longName = name;
+      md.units = md.longName == "rrfs_land_weight" ? "1" : "K";
+      md.kind = "double";
+      md.tracer = "false";
+      md.levels = "1";
+      md.space = "magnitude";
+      addFieldMetadata(fieldsmetadata, nlev, md);
+    }
+
     md.longName = "water_vapor_mixing_ratio_wrt_moist_air_at_2m";
     md.units = "kg/kg";
     md.kind = "double";

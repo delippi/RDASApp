@@ -345,6 +345,11 @@ if [[ $BUILD_WORKAROUND == 'YES' ]]; then
   cp ../sorc/_workaround_/fv3-jedi/fv3jedi_state_mod.F90    ../sorc/fv3-jedi/src/fv3jedi/State/.
   cp ../sorc/_workaround_/fv3-jedi/FieldsMetadataDefault.h  ../sorc/fv3-jedi/src/fv3jedi/FieldMetadata/.
 
+  # Optional RRFS terrain correction and coastline treatment for 2 m temperature
+  cp ../sorc/_workaround_/fv3-jedi/fv3jedi_vc_model2geovals_mod.f90 ../sorc/fv3-jedi/src/fv3jedi/VariableChange/Model2GeoVaLs/.
+  cp ../sorc/_workaround_/ufo/ModelHeightAdjustedAirTemperature.{cc,h} ../sorc/ufo/src/ufo/filters/obsfunctions/.
+  cp ../sorc/_workaround_/ufo/{ObsIdentity.cc,ObsIdentity.h,ObsIdentityParameters.h} ../sorc/ufo/src/ufo/operators/identity/.
+
   # Workaround for adding new variables when writing into existing restart files (no PR yet)
   cp ../sorc/_workaround_/fv3-jedi/fv3jedi_io_fms2_mod.f90  ../sorc/fv3-jedi/src/fv3jedi/IO/FV3Restart/.
 
