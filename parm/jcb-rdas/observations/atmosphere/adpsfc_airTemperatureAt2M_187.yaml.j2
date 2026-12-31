@@ -23,6 +23,7 @@
 
   obs operator:
     name: Identity
+    {{ 'RRFS coastline temperature: true' if rrfs_coastline_t | default(false) else '' }}
 
   linear obs operator:
     name: Identity
@@ -50,6 +51,7 @@
               name: ObsValue/airTemperatureAt2M
             temperature lapse rate in K/km:
               scheme: local
+              {{ 'use GSI interface height: true' if rrfs_gsi_terrain_t | default(false) else '' }}
               level1: 1
               level2: 5
               bounds:

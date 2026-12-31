@@ -23,6 +23,7 @@
 
   obs operator:
     name: Identity
+    {{ 'RRFS coastline temperature: true' if rrfs_coastline_t | default(false) else '' }}
 
   linear obs operator:
     name: Identity
