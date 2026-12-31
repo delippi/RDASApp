@@ -12,9 +12,8 @@
 #        - specificHumidity
 #      Winds are intentionally not extended here because the tested wind count was
 #      already close to GSI without offline sonde_ext.
-#   2. GSI sonde_ext works on compact per-report arrays. IODA profiles can be
-#      denser, so this tool thins each station/release profile before applying
-#      sonde_ext-like interpolation.
+#   2. Use adjacent type 120 mass levels within each station and release.
+#      Wind reports stay in the output. Use --thin-pa 100 for optional thinning.
 #   3. Temperature creation is strict: both endpoint T values must be valid and
 #      both endpoint T quality markers must be good.
 #   4. Humidity uses the same special acceptance rule used in the JEDI YAML:
@@ -174,17 +173,25 @@ def station_strings(station_array: np.ndarray) -> np.ndarray:
     return np.array([str(s) for s in station_array], dtype=object)
 
 
-def build_station_release_profiles(meta: Dict[str, np.ndarray]) -> Dict[Tuple[str, int], np.ndarray]:
-    # Group rows into sounding profiles. A profile is defined here as one
-    # stationIdentification and one releaseTime.
+def build_station_release_profiles(
+    meta: Dict[str, np.ndarray], obtype: Dict[str, np.ndarray]
+) -> Dict[Tuple[str, int], np.ndarray]:
+    # GSI extends the mass report separately. Intervening wind-only rows
+    # would split a temperature or humidity gap into unusable pairs.
     require_meta(meta, ["stationIdentification", "releaseTime"])
+    mass = np.zeros(len(meta["pressure"]), dtype=bool)
+    for name in ("airTemperature", "specificHumidity"):
+        if name in obtype:
+            mass |= obtype[name] == KX_MASS
+    if "isSondeExt" in meta:
+        mass &= meta["isSondeExt"] != 1
 
     sid = station_strings(meta["stationIdentification"])
     release = meta["releaseTime"].astype(np.int64)
 
     profiles: Dict[Tuple[str, int], List[int]] = {}
-    for idx, (s, t) in enumerate(zip(sid, release)):
-        profiles.setdefault((s, int(t)), []).append(idx)
+    for idx in np.flatnonzero(mass):
+        profiles.setdefault((sid[idx], int(release[idx])), []).append(idx)
 
     return {key: np.array(vals, dtype=np.int64) for key, vals in profiles.items()}
 
@@ -252,12 +259,24 @@ def thin_profile_by_pressure(idxs: np.ndarray, p_pa: np.ndarray, threshold_pa: f
     return idxs[np.array(keep, dtype=np.int64)]
 
 
-def target_indices_between(p_lower: float, p_upper: float, p_targets: np.ndarray) -> np.ndarray:
-    # Return model target levels that sit strictly between two observed levels.
-    # p_lower is the larger pressure, closer to the surface.
-    if not (p_lower > p_upper > 0.0):
-        return np.array([], dtype=np.int64)
-    return np.where((p_targets < p_lower) & (p_targets > p_upper))[0]
+def fractional_level(log_p: float, log_targets: np.ndarray) -> float:
+    """GSI grdcrd with decreasing log pressure and one-based model levels."""
+    if log_targets.size == 1:
+        return 1.0
+    # Extend the first or last interval for observations outside the model grid.
+    i = np.count_nonzero(log_targets > log_p) - 1
+    i = max(0, min(i, log_targets.size - 2))
+    return i + 1 + (log_p - log_targets[i]) / (log_targets[i + 1] - log_targets[i])
+
+
+def target_indices_between(lp_lower: float, lp_upper: float, log_targets: np.ndarray) -> range:
+    """Apply read_prepbufr.F90 sonde_ext spacing before converting to Python indices."""
+    d_lower = fractional_level(lp_lower, log_targets)
+    d_upper = fractional_level(lp_upper, log_targets)
+    # Fortran truncates on assignment to the integer loop bounds, both inclusive.
+    kl = max(2, int(d_lower + 2))
+    ku = min(log_targets.size, int(d_upper - 1))
+    return range(kl - 1, ku)
 
 
 def fill_for_array(fills: Dict[Tuple[str, str], object], group_name: str, var_name: str, arr: np.ndarray):
@@ -286,18 +305,51 @@ def append_default_rows(
 def copy_meta_row(
     meta: Dict[str, np.ndarray],
     rows: Dict[str, List],
-    source_idx: int,
+    fills: Dict[Tuple[str, str], object],
+    lower: int,
+    upper: int,
+    w_lower: float,
+    w_upper: float,
     p_target_pa: float,
 ) -> None:
-    # Create the metadata for a synthetic level by copying a real observed level.
-    # Pressure and level category are the two fields intentionally changed.
+    # Use the same log-pressure weights as T and q. The workflow patches
+    # timeOffset before extension, so start with the unpatched drift times.
+    def drift(name):
+        arr = meta[name]
+        fill = fills.get(("MetaData", name))
+        if not values_good(arr, fill, lower, upper):
+            return None
+        a, b = float(arr[lower]), float(arr[upper])
+        if not (math.isfinite(a) and math.isfinite(b)):
+            return None
+        if name == "longitude":
+            # Follow the short arc across the date line.
+            delta = (b - a + 180.0) % 360.0 - 180.0
+            return (a + w_upper * delta + 180.0) % 360.0 - 180.0
+        return interp(a, b, w_lower, w_upper)
+
+    offset = None
+    if "origTimeOffset" in meta:
+        offset = drift("origTimeOffset")
+    elif "timeOffset" in meta:
+        offset = drift("timeOffset")
+
     for name, arr in meta.items():
+        value = arr[upper]
         if name == "pressure":
-            rows[name].append(p_target_pa)
+            value = p_target_pa
         elif name == "prepbufrDataLevelCategory":
-            rows[name].append(np.int32(2))
-        else:
-            rows[name].append(arr[source_idx])
+            value = np.int32(2)
+        elif name in ("latitude", "longitude", "dateTime"):
+            result = drift(name)
+            if result is not None:
+                value = round(result) if name == "dateTime" else result
+        elif name == "origTimeOffset" and offset is not None:
+            value = offset
+        elif name == "timeOffset" and offset is not None:
+            # Match offline_ioda_patch.py defaults for the RRFS hourly window.
+            value = math.copysign(3600.0, offset) if abs(offset) > 5400.0 else offset
+        rows[name].append(value)
 
 
 def set_obs_type(rows: Dict[str, List], obtype: Dict[str, np.ndarray], var_name: str) -> None:
@@ -477,9 +529,9 @@ def write_output(
     new_obserr_rows,
     new_obtype_rows,
     new_qmark_rows,
-    orig_is_ext,
+    original_rows,
 ) -> None:
-    n_orig = int(meta["pressure"].shape[0])
+    n_orig = int(np.count_nonzero(original_rows))
     n_new = len(new_meta_rows["pressure"])
     n_tot = n_orig + n_new
 
@@ -502,7 +554,7 @@ def write_output(
                 base = base.filled(get_fill(vin))
             fill = get_fill(vin)
             ext = np.full((n_new,), fill, dtype=base.dtype)
-            vout[:] = append_1d(base, ext)
+            vout[:] = append_1d(base[original_rows], ext)
 
         group_data = {
             "MetaData": (meta, new_meta_rows),
@@ -520,6 +572,8 @@ def write_output(
             for vname, vin in gin.variables.items():
                 if vin.dimensions != ("Location",):
                     continue
+                if gname == "MetaData" and vname == "isSondeExt":
+                    continue  # Recreate the marker once, after replacing old synthetic rows.
 
                 vout = create_location_var(gout, vin, n_tot)
                 base = vin[:]
@@ -533,17 +587,16 @@ def write_output(
                         ext = np.array([str(x) for x in rows[vname]], dtype=object)
                     else:
                         ext = np.array(rows[vname], dtype=base.dtype)
-                    vout[:] = append_1d(base, ext)
                 else:
                     fill = get_fill(vin)
                     ext = np.full((n_new,), fill, dtype=base.dtype)
-                    vout[:] = append_1d(base, ext)
+                vout[:] = append_1d(base[original_rows], ext)
 
             if gname == "MetaData":
                 vout = gout.createVariable("isSondeExt", np.int32, ("Location",), fill_value=np.int32(-1))
                 vout.long_name = "Synthetic level inserted by sonde_ext-like preprocessing"
                 vout.units = "1"
-                vout[:] = append_1d(orig_is_ext, np.ones((n_new,), dtype=np.int32))
+                vout[:] = append_1d(np.zeros(n_orig, dtype=np.int32), np.ones(n_new, dtype=np.int32))
 
 
 # -----------------------------------------------------------------------------
@@ -585,7 +638,7 @@ def run(args) -> None:
 
         # Build profile groups after all required metadata has been validated.
         qm_pressure = qmark.get("pressure")
-        profiles = build_station_release_profiles(meta)
+        profiles = build_station_release_profiles(meta, obtype)
 
         # Cache fill values by group and variable so synthetic rows can be
         # initialized consistently with the source file.
@@ -602,7 +655,9 @@ def run(args) -> None:
     new_obserr_rows = {k: [] for k in obserr.keys()}
     new_obtype_rows = {k: [] for k in obtype.keys()}
     new_qmark_rows = {k: [] for k in qmark.keys()}
-    orig_is_ext = np.zeros((p_pa.shape[0],), dtype=np.int32)
+    original_rows = np.ones(p_pa.size, dtype=bool)
+    if "isSondeExt" in meta:
+        original_rows = meta["isSondeExt"] != 1
 
     # Diagnostics: counters summarize how many candidates passed each gate,
     # while histograms show how many model targets fell between pressure pairs.
@@ -623,9 +678,8 @@ def run(args) -> None:
         order = np.argsort(-p_pa[idxs_raw])
         idxs = idxs_raw[order]
 
-        # Thin dense profiles before inserting levels. This prevents a dense IODA
-        # profile from producing far more sonde_ext levels than GSI would see.
-        idxs = thin_profile_by_pressure(idxs, p_pa, args.thin_pa)
+        if args.thin_pa > 0.0:
+            idxs = thin_profile_by_pressure(idxs, p_pa, args.thin_pa)
         if idxs.size < 2:
             continue
 
@@ -641,6 +695,7 @@ def run(args) -> None:
             continue
 
         p_targets_pa = p_sfc_pa * rsig
+        log_targets = np.array([log_cb_from_pa(p) for p in p_targets_pa])
         inserted_prof = 0
 
         for j in range(1, idxs.size):
@@ -669,22 +724,21 @@ def run(args) -> None:
                     continue
             stats["pqm_pass"] += 1
 
-            # Find every model target pressure that this observed pair brackets.
-            ks = target_indices_between(p_lower, p_upper, p_targets_pa)
-            hist_all[int(ks.size)] += 1
-            hist_selected[int(ks.size)] += 1
-            if ks.size == 0:
-                continue
-
-            # Interpolate in the same log-pressure coordinate used by GSI.
+            # Count all interior targets separately from those retained by sonde_ext.
+            hist_all[np.count_nonzero((p_targets_pa < p_lower) & (p_targets_pa > p_upper))] += 1
             lp_lower = log_cb_from_pa(p_lower)
             lp_upper = log_cb_from_pa(p_upper)
+            ks = target_indices_between(lp_lower, lp_upper, log_targets)
+            hist_selected[len(ks)] += 1
+            if not ks:
+                continue
+
             denom = lp_lower - lp_upper
             if denom == 0.0:
                 continue
 
             for k in ks:
-                # Insert one synthetic Location row for each bracketed target,
+                # Insert one synthetic Location row for each selected target,
                 # unless the profile-level cap has already been reached.
                 if inserted_prof >= max_new_for_profile:
                     break
@@ -694,9 +748,7 @@ def run(args) -> None:
                 w_lower = (lpt - lp_upper) / denom
                 w_upper = (lp_lower - lpt) / denom
 
-                # Create a new row initialized from the upper endpoint metadata,
-                # then initialize all observation groups to missing values.
-                copy_meta_row(meta, new_meta_rows, idx_upper, pt)
+                copy_meta_row(meta, new_meta_rows, fills, idx_lower, idx_upper, w_lower, w_upper, pt)
                 append_default_rows("ObsValue", new_obsval_rows, obsval, fills)
                 append_default_rows("ObsError", new_obserr_rows, obserr, fills)
                 append_default_rows("ObsType", new_obtype_rows, obtype, fills)
@@ -758,7 +810,8 @@ def run(args) -> None:
         print(f"Inserted synthetic locations: {stats['insert_total']}")
         print(f"Inserted synthetic temperature values: {stats['insert_t']}")
         print(f"Inserted synthetic humidity values: {stats['insert_q']}")
-        print(f"Original Location={p_pa.shape[0]}, new Location={p_pa.shape[0] + len(new_meta_rows['pressure'])}")
+        n_orig = np.count_nonzero(original_rows)
+        print(f"Original Location={n_orig}, new Location={n_orig + len(new_meta_rows['pressure'])}")
         print_hist("Raw model targets between eligible pressure pairs", hist_all)
         print_hist("Selected model targets", hist_selected)
 
@@ -789,7 +842,7 @@ def run(args) -> None:
         new_obserr_rows,
         new_obtype_rows,
         new_qmark_rows,
-        orig_is_ext,
+        original_rows,
     )
 
     # Re-open the output file and report quick sanity counts for original,
@@ -822,7 +875,7 @@ def main() -> None:
     ap.add_argument("-i", "--input", required=True)
     ap.add_argument("-r", "--rsig", required=True)
     ap.add_argument("-o", "--output", required=True)
-    ap.add_argument("--thin-pa", type=float, default=100.0, help="Profile thinning threshold in Pa")
+    ap.add_argument("--thin-pa", type=float, default=0.0, help="Profile thinning threshold in Pa (default: off)")
     ap.add_argument("--max-levels", type=int, default=999999)
     ap.add_argument("--debug", action="store_true")
     args = ap.parse_args()
