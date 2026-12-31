@@ -35,6 +35,7 @@ from netCDF4 import Dataset
 
 
 KX_MASS = 120
+Q_ERROR_PRESSURES = ("sondeLowerPressure", "sondeUpperPressure")
 FLOAT_FILL_DEFAULT = np.float32(3.402823e38)
 INT_FILL_DEFAULT = np.int32(2147483647)
 INT64_FILL_DEFAULT = np.int64(-9223372036854775808)
@@ -572,8 +573,8 @@ def write_output(
             for vname, vin in gin.variables.items():
                 if vin.dimensions != ("Location",):
                     continue
-                if gname == "MetaData" and vname == "isSondeExt":
-                    continue  # Recreate the marker once, after replacing old synthetic rows.
+                if gname == "MetaData" and vname in ("isSondeExt", *Q_ERROR_PRESSURES):
+                    continue  # Recreate extension metadata once, including on replay.
 
                 vout = create_location_var(gout, vin, n_tot)
                 base = vin[:]
@@ -598,6 +599,14 @@ def write_output(
                 vout.units = "1"
                 vout[:] = append_1d(np.zeros(n_orig, dtype=np.int32), np.ones(n_new, dtype=np.int32))
 
+                # Equal endpoints reproduce the ordinary error lookup for original reports.
+                pressure = meta["pressure"][original_rows]
+                for name in Q_ERROR_PRESSURES:
+                    vout = gout.createVariable(name, np.float32, ("Location",),
+                                               fill_value=get_fill(gin.variables["pressure"]))
+                    vout.units = "Pa"
+                    vout[:] = append_1d(pressure, np.asarray(new_meta_rows[name], dtype=np.float32))
+
 
 # -----------------------------------------------------------------------------
 # Main processing
@@ -614,6 +623,8 @@ def run(args) -> None:
         # Everything is loaded into memory so the input file can close before
         # the output file is written.
         meta = load_group_vars(nc, "MetaData")
+        for name in Q_ERROR_PRESSURES:
+            meta.pop(name, None)  # Recompute from the current bounding levels on replay.
         obsval = load_group_vars(nc, "ObsValue")
         obserr = load_group_vars(nc, "ObsError")
         obtype = load_group_vars(nc, "ObsType")
@@ -651,6 +662,7 @@ def run(args) -> None:
     # Accumulate synthetic rows separately from the original arrays.
     # Each list grows in Location order and is appended during write_output().
     new_meta_rows = {k: [] for k in meta.keys()}
+    new_meta_rows.update({name: [] for name in Q_ERROR_PRESSURES})
     new_obsval_rows = {k: [] for k in obsval.keys()}
     new_obserr_rows = {k: [] for k in obserr.keys()}
     new_obtype_rows = {k: [] for k in obtype.keys()}
@@ -749,6 +761,10 @@ def run(args) -> None:
                 w_upper = (lp_lower - lpt) / denom
 
                 copy_meta_row(meta, new_meta_rows, fills, idx_lower, idx_upper, w_lower, w_upper, pt)
+                # Keep the actual pressure for interpolation and qsat. Only the
+                # initial humidity error lookup needs the original mass levels.
+                new_meta_rows["sondeLowerPressure"].append(p_lower)
+                new_meta_rows["sondeUpperPressure"].append(p_upper)
                 append_default_rows("ObsValue", new_obsval_rows, obsval, fills)
                 append_default_rows("ObsError", new_obserr_rows, obserr, fills)
                 append_default_rows("ObsType", new_obtype_rows, obtype, fills)

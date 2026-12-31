@@ -165,6 +165,9 @@
 {% endif %}
 
     # Initial error assignment
+{% set q_error_model = 'ObsErrorModelStepwiseLinear' if use_error_inflation | default(true) else 'ObsErrorModelHumidity' %}
+{% set q_pressures = [110000, 105000, 100000, 95000, 90000, 85000, 80000, 75000, 70000, 65000, 60000, 55000, 50000, 45000, 40000, 35000, 30000, 25000, 20000, 15000, 10000, 7500, 5000, 4000, 3000, 2000, 1000, 500, 400, 300, 200, 100, 0] %}
+{% set q_errors = [0.056103, 0.063026, 0.073388, 0.086305, 0.099672, 0.1121, 0.12347, 0.13337, 0.14214, 0.15031, 0.15641, 0.1594, 0.15962, 0.16026, 0.16419, 0.17154, 0.1798, 0.18754, 0.19339, 0.19701, 0.19887, 0.19966, 0.19993, 0.2, 0.2, 0.2, 0.19999, 0.19999, 0.19999, 0.20001, 0.20004, 0.19999, 0.19949] %}
     - filter: Perform Action
       identifier:
         name: "PerformAction_initial_error_assignment"
@@ -177,16 +180,44 @@
       action:
         name: assign error
         error function:
-{% if use_error_inflation | default(true) %}
-          name: ObsFunction/ObsErrorModelStepwiseLinear
+{% if use_sonde_endpoint_errors | default(false) %}
+          # GSI sonde_ext uses the larger of the two bounding RH errors.
+          # Both pressures equal the report pressure on original levels.
+          # Keep the lookups inline so UFO sees GeoVaL dependencies when
+          # using ObsErrorModelHumidity. max(a,b) = (a + b + abs(a - b)) / 2.
+          name: ObsFunction/Arithmetic
+          options:
+            variables:
+{% for endpoint in ['Lower', 'Upper'] %}
+            - name: ObsFunction/{{ q_error_model }}
+              options:
+                xvar:
+                  name: MetaData/sonde{{ endpoint }}Pressure
+                xvals: {{ q_pressures }}
+                errors: {{ q_errors }}
+{% endfor %}
+            - name: ObsFunction/Arithmetic
+              options:
+                variables:
+{% for endpoint in ['Lower', 'Upper'] %}
+                - name: ObsFunction/{{ q_error_model }}
+                  options:
+                    xvar:
+                      name: MetaData/sonde{{ endpoint }}Pressure
+                    xvals: {{ q_pressures }}
+                    errors: {{ q_errors }}
+{% endfor %}
+                coefs: [1.0, -1.0]
+            absolute value: [false, false, true]
+            coefs: [0.5, 0.5, 0.5]
 {% else %}
-          name: ObsFunction/ObsErrorModelHumidity
-{% endif %}
+          name: ObsFunction/{{ q_error_model }}
           options:
             xvar:
               name: MetaData/pressure
-            xvals: [110000, 105000, 100000, 95000, 90000, 85000, 80000, 75000, 70000, 65000, 60000, 55000, 50000, 45000, 40000, 35000, 30000, 25000, 20000, 15000, 10000, 7500, 5000, 4000, 3000, 2000, 1000, 500, 400, 300, 200, 100, 0]
-            errors: [0.056103, 0.063026, 0.073388, 0.086305, 0.099672, 0.1121, 0.12347, 0.13337, 0.14214, 0.15031, 0.15641, 0.1594, 0.15962, 0.16026, 0.16419, 0.17154, 0.1798, 0.18754, 0.19339, 0.19701, 0.19887, 0.19966, 0.19993, 0.2, 0.2, 0.2, 0.19999, 0.19999, 0.19999, 0.20001, 0.20004, 0.19999, 0.19949]
+            xvals: {{ q_pressures }}
+            errors: {{ q_errors }}
+{% endif %}
 
 {% if use_error_inflation | default(true) %}  # BEGIN use_error_inflation
 
